@@ -30,7 +30,6 @@ import androidx.compose.ui.graphics.Path
 import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.unit.dp
 import kotlin.math.exp
-import kotlin.math.pow
 
 class MainActivity : ComponentActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
@@ -121,9 +120,10 @@ fun PeqCurveCanvas(gainDb: Float, modifier: Modifier = Modifier) {
         val path = Path()
         val steps = 40
         for (i in 0..steps) {
-            val t = i.toFloat() / steps
-            val x = t * size.width
-            val bell = kotlin.math.exp(-kotlin.math.pow((t - 0.5f) * 5f, 2.0)).toFloat()
+            val t = i.toDouble() / steps.toDouble()
+            val x = (t * size.width).toFloat()
+            val d = (t - 0.5) * 5.0
+            val bell = exp(-(d * d)).toFloat()
             val y = (midY - (gainDb / 12f) * (size.height * 0.35f) * bell)
                 .coerceIn(8f, size.height - 8f)
             if (i == 0) path.moveTo(x, y) else path.lineTo(x, y)
