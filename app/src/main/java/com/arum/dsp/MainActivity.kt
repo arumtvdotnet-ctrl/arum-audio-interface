@@ -49,7 +49,9 @@ class MainActivity : ComponentActivity() {
 fun ArumDspScreen() {
     var hostUrl by remember { mutableStateOf("http://192.168.4.1") }
     var gainDb by remember { mutableFloatStateOf(0f) }
-    var statusText by remember { mutableStateOf("Siap terhubung ke ESP32-S3") }
+    var channel by remember { mutableStateOf("MAIN") }
+    var muted by remember { mutableStateOf(false) }
+    var statusText by remember { mutableStateOf("Siap") }
 
     Column(
         modifier = Modifier
@@ -57,24 +59,23 @@ fun ArumDspScreen() {
             .padding(16.dp),
         verticalArrangement = Arrangement.spacedBy(12.dp)
     ) {
-        Text(
-            text = "ARUM AUDIO v12.5 Controller",
-            style = MaterialTheme.typography.titleLarge
-        )
+        Text("ARUM AUDIO DSP Controller", style = MaterialTheme.typography.titleLarge)
 
         OutlinedTextField(
             value = hostUrl,
             onValueChange = { hostUrl = it },
-            label = { Text("Endpoint DSP (Wi-Fi Hotspot)") },
-            modifier = Modifier.fillMaxWidth(),
-            singleLine = true
+            label = { Text("ESP32-S3 Host URL") },
+            singleLine = true,
+            modifier = Modifier.fillMaxWidth()
         )
 
-        Text(text = "Master Gain: ${"%.1f".format(gainDb)} dB")
+        Text("Channel: $channel | Gain: ${"%.1f".format(gainDb)} dB")
+
         Slider(
             value = gainDb,
             onValueChange = { gainDb = it },
-            valueRange = -24f..12f
+            valueRange = -12f..12f,
+            modifier = Modifier.fillMaxWidth()
         )
 
         PeqCurveCanvas(
@@ -86,7 +87,11 @@ fun ArumDspScreen() {
 
         Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
             Button(onClick = {
-                DspApi.sendCommand(hostUrl, "/api/gain?db=$gainDb") { ok, msg ->
+                DspApi.sendCommand(
+                    hostUrl,
+                    "/api/gain",
+                    mapOf("ch" to channel, "db" to "%.1f".format(gainDb))
+                ) { ok, msg ->
                     statusText = if (ok) "OK: $msg" else "Gagal: $msg"
                 }
             }) {
@@ -95,23 +100,75 @@ fun ArumDspScreen() {
 
             Button(onClick = {
                 DspApi.sendCommand(hostUrl, "/api/ping") { ok, msg ->
-                    statusText = if (ok) "Online: $msg" else "Offline: $msg"
+                    statusText = if (ok) "Ping OK: $msg" else "Gagal: $msg"
                 }
             }) {
                 Text("Cek Koneksi")
             }
         }
 
-        Text(text = statusText, style = MaterialTheme.typography.bodyMedium)
+        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            listOf("MAIN", "SUB", "AUX").forEach { ch ->
+                Button(onClick = {
+                    channel = ch
+                    DspApi.sendCommand(hostUrl, "/api/dsp", mapOf("ch" to ch)) { ok, msg ->
+                        statusText = if (ok) "CH $ch: $msg" else "Gagal: $msg"
+                    }
+                }) {
+                    Text(ch)
+                }
+            }
+        }
+
+        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            Button(onClick = {
+                muted = !muted
+                DspApi.sendCommand(
+                    hostUrl,
+                    "/api/dsp",
+                    mapOf("ch" to channel, "mute" to if (muted) "1" else "0")
+                ) { ok, msg ->
+                    statusText = if (ok) "Mute=$muted: $msg" else "Gagal: $msg"
+                }
+            }) {
+                Text(if (muted) "Unmute" else "Mute")
+            }
+
+            Button(onClick = {
+                DspApi.sendCommand(
+                    hostUrl,
+                    "/api/dsp",
+                    mapOf("ch" to channel, "hpf" to "80", "lpf" to "16000")
+                ) { ok, msg ->
+                    statusText = if (ok) "X-Over OK: $msg" else "Gagal: $msg"
+                }
+            }) {
+                Text("HPF 80Hz")
+            }
+
+            Button(onClick = {
+                DspApi.sendCommand(hostUrl, "/api/preset", mapOf("slot" to "1")) { ok, msg ->
+                    statusText = if (ok) "Preset 1: $msg" else "Gagal: $msg"
+                }
+            }) {
+                Text("Preset 1")
+            }
+        }
+
+        Text("Status: $statusText")
     }
 }
 
 @Composable
-fun PeqCurveCanvas(gainDb: Float, modifier: Modifier = Modifier) {
+fun PeqCurveCanvas(
+    gainDb: Float,
+    modifier: Modifier = Modifier
+) {
     Canvas(modifier = modifier) {
         val midY = size.height / 2f
+
         drawLine(
-            color = Color.Gray.copy(alpha = 0.4f),
+            color = Color.Gray.copy(alpha = 0.5f),
             start = Offset(0f, midY),
             end = Offset(size.width, midY),
             strokeWidth = 2f
@@ -131,7 +188,7 @@ fun PeqCurveCanvas(gainDb: Float, modifier: Modifier = Modifier) {
 
         drawPath(
             path = path,
-            color = Color(0xFF00BFA5),
+            color = Color(0xFF00E5FF),
             style = Stroke(width = 4f)
         )
     }
