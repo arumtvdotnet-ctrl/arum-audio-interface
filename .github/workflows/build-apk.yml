@@ -18,6 +18,16 @@ jobs:
           distribution: temurin
           java-version: "17"
 
+      - name: Cache Gradle & Maven
+        uses: actions/cache@v4
+        with:
+          path: |
+            ~/.gradle/caches
+            ~/.gradle/wrapper
+          key: gradle-8.9-${{ hashFiles('**/*.gradle.kts', 'gradle/wrapper/gradle-wrapper.properties') }}
+          restore-keys: |
+            gradle-8.9-
+
       - name: Accept Android SDK Licenses
         run: |
           set -e
@@ -31,14 +41,26 @@ jobs:
       - name: Build Debug APK
         run: |
           set -e
+          GRADLE_CMD="gradle"
           if [ -f ./gradlew ]; then
             chmod +x ./gradlew
-            ./gradlew assembleDebug --no-daemon --console=plain
+            GRADLE_CMD="./gradlew"
           else
             curl -fSL https://services.gradle.org/distributions/gradle-8.9-bin.zip -o /tmp/gradle.zip
             unzip -q /tmp/gradle.zip -d /tmp/gradle
-            /tmp/gradle/gradle-8.9/bin/gradle assembleDebug --no-daemon --console=plain
+            GRADLE_CMD="/tmp/gradle/gradle-8.9/bin/gradle"
           fi
+
+          for attempt in 1 2 3; do
+            echo "Build attempt $attempt..."
+            if $GRADLE_CMD assembleDebug --no-daemon --console=plain; then
+              break
+            fi
+            if [ "$attempt" -eq 3 ]; then
+              exit 1
+            fi
+            sleep $((attempt * 20))
+          done
 
       - name: Upload APK Artifact
         uses: actions/upload-artifact@v4
