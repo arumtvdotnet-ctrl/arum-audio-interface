@@ -1,8 +1,19 @@
 package com.arum.dsp
 
+import org.json.JSONObject
+import java.io.OutputStreamWriter
 import java.net.HttpURLConnection
 import java.net.URL
 import java.net.URLEncoder
+
+data class DspState(
+    val vol: Int = 75,
+    val preset: Int = 0,
+    val mute: List<Boolean> = List(4) { false },
+    val gain: List<Int> = List(4) { 0 },
+    val eq: List<Int> = List(5) { 0 },
+    val txTrim: String = "0.05"
+)
 
 object DspApi {
     fun sendCommand(
@@ -24,12 +35,10 @@ object DspApi {
                         "$ek=$ev"
                     }
                 }
-
-                val url = URL("$cleanBase$cleanPath$query")
-                val conn = (url.openConnection() as HttpURLConnection).apply {
+                val conn = (URL("$cleanBase$cleanPath$query").openConnection() as HttpURLConnection).apply {
                     requestMethod = "GET"
-                    connectTimeout = 3500
-                    readTimeout = 3500
+                    connectTimeout = 2500
+                    readTimeout = 2500
                 }
                 val code = conn.responseCode
                 val stream = if (code in 200..299) conn.inputStream else conn.errorStream
@@ -40,5 +49,53 @@ object DspApi {
                 callback(false, e.message ?: "Connection error")
             }
         }.start()
+    }
+
+    fun postJson(
+        baseUrl: String,
+        path: String,
+        jsonBody: String,
+        callback: (Boolean, String) -> Unit
+    ) {
+        Thread {
+            try {
+                val cleanBase = baseUrl.trim().trimEnd('/')
+                val cleanPath = if (path.startsWith("/")) path else "/$path"
+                val conn = (URL("$cleanBase$cleanPath").openConnection() as HttpURLConnection).apply {
+                    requestMethod = "POST"
+                    doOutput = true
+                    connectTimeout = 2500
+                    readTimeout = 2500
+                    setRequestProperty("Content-Type", "application/json; charset=utf-8")
+                }
+                OutputStreamWriter(conn.outputStream, Charsets.UTF_8).use { it.write(jsonBody) }
+                val code = conn.responseCode
+                val stream = if (code in 200..299) conn.inputStream else conn.errorStream
+                val body = stream?.bufferedReader()?.use { it.readText() }.orEmpty()
+                conn.disconnect()
+                callback(code in 200..299, body.ifBlank { "HTTP $code" })
+            } catch (e: Exception) {
+                callback(false, e.message ?: "Connection error")
+            }
+        }.start()
+    }
+
+    fun parseStateJson(raw: String): DspState? {
+        return try {
+            val j = JSONObject(raw)
+            val muteArr = j.optJSONArray("mute")
+            val gainArr = j.optJSONArray("gain")
+            val eqArr = j.optJSONArray("eq")
+            DspState(
+                vol = j.optInt("vol", 75).coerceIn(0, 100),
+                preset = j.optInt("preset", 0).coerceIn(0, 3),
+                mute = List(4) { i -> muteArr?.optBoolean(i, false) ?: false },
+                gain = List(4) { i -> gainArr?.optInt(i, 0) ?: 0 },
+                eq = List(5) { i -> eqArr?.optInt(i, 0) ?: 0 },
+                txTrim = if (j.has("txTrim")) j.optDouble("txTrim", 0.05).toString() else "0.05"
+            )
+        } catch (_: Exception) {
+            null
+        }
     }
 }
