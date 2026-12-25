@@ -109,6 +109,7 @@ fun ArumMixerScreen() {
     var autoSync by remember { mutableStateOf(false) }
 
     val presetNames = listOf("FLAT", "HOREK", "VOCAL", "LIVE PA")
+    val inputSources = listOf("ADC/I2S", "AUX 1", "AUX 2", "BT/NET")
     val chRoles = listOf("SUB", "LOW", "MID", "HIGH")
     val eqLabels = listOf("60", "230", "910", "3.6k", "14k")
 
@@ -239,9 +240,10 @@ fun ArumMixerScreen() {
 
                     Button(
                         onClick = {
-                            state = state.copy(vol = 40, gain = List(4) { 0 }, mute = List(4) { false })
+                            state = state.copy(vol = 40, gain = List(4) { 0 }, mute = List(4) { false }, inputGain = 0f)
                             gainDb = 0f
                             DspApi.postJson(hostUrl, "/api/gain", """{"ch":0,"gain":0,"vol":40}""") { _, _ -> }
+                            DspApi.postJson(hostUrl, "/api/input", """{"input":${state.inputSource},"inputGain":0.0}""") { _, _ -> }
                             DspApi.postJson(hostUrl, "/api/mute", """{"allUnmute":true}""") { ok, msg ->
                                 statusText = if (ok) "0dB + UNMUTE" else "ERR: ${msg.take(40)}"
                             }
@@ -377,6 +379,77 @@ fun ArumMixerScreen() {
                         }
                     }
                 }
+            }
+        }
+
+        Surface(
+            shape = RoundedCornerShape(12.dp),
+            color = MixerPanel,
+            border = BorderStroke(1.dp, MixerBorder),
+            modifier = Modifier.fillMaxWidth()
+        ) {
+            Column(
+                modifier = Modifier.padding(12.dp),
+                verticalArrangement = Arrangement.spacedBy(8.dp)
+            ) {
+                Text(
+                    text = "INPUT SOURCE & GAIN",
+                    color = TextMuted,
+                    fontSize = 11.sp,
+                    fontWeight = FontWeight.SemiBold
+                )
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .horizontalScroll(rememberScrollState()),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    inputSources.forEachIndexed { idx, label ->
+                        FilterChip(
+                            selected = state.inputSource == idx,
+                            onClick = {
+                                state = state.copy(inputSource = idx)
+                                DspApi.postJson(
+                                    hostUrl,
+                                    "/api/input",
+                                    """{"input":$idx,"source":$idx,"inputGain":${"%.1f".format(state.inputGain)}}"""
+                                ) { ok, msg ->
+                                    statusText = if (ok) "INPUT $label" else "ERR: ${msg.take(35)}"
+                                }
+                            },
+                            label = { Text(label, fontSize = 12.sp, fontWeight = FontWeight.SemiBold) },
+                            colors = FilterChipDefaults.filterChipColors(
+                                selectedContainerColor = AccentCyan.copy(alpha = 0.22f),
+                                selectedLabelColor = AccentCyan
+                            )
+                        )
+                    }
+                }
+                Text(
+                    text = "INPUT GAIN: ${"%.1f".format(state.inputGain)} dB",
+                    color = if (state.inputGain > 6f) AccentAmber else AccentCyan,
+                    fontSize = 11.sp,
+                    fontWeight = FontWeight.Bold
+                )
+                Slider(
+                    value = state.inputGain,
+                    onValueChange = { v -> state = state.copy(inputGain = v) },
+                    onValueChangeFinished = {
+                        DspApi.postJson(
+                            hostUrl,
+                            "/api/input",
+                            """{"input":${state.inputSource},"inputGain":${"%.1f".format(state.inputGain)}}"""
+                        ) { ok, msg ->
+                            statusText = if (ok) "IN GAIN ${"%.1f".format(state.inputGain)}dB" else "ERR: ${msg.take(35)}"
+                        }
+                    },
+                    valueRange = -24f..12f,
+                    colors = SliderDefaults.colors(
+                        thumbColor = AccentAmber,
+                        activeTrackColor = AccentAmber,
+                        inactiveTrackColor = MixerBorder
+                    )
+                )
             }
         }
 
