@@ -3,15 +3,14 @@ package com.arum.dsp
 import android.os.Bundle
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.setContent
-import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
+import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
-import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
@@ -20,20 +19,19 @@ import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.rememberScrollState
-import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
-import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
+import androidx.compose.material3.Card
+import androidx.compose.material3.CardDefaults
 import androidx.compose.material3.FilterChip
-import androidx.compose.material3.FilterChipDefaults
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
-import androidx.compose.material3.OutlinedTextFieldDefaults
 import androidx.compose.material3.Slider
-import androidx.compose.material3.SliderDefaults
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.darkColorScheme
@@ -44,54 +42,47 @@ import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.draw.clip
 import androidx.compose.ui.geometry.Offset
-import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.Path
+import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
+import org.json.JSONObject
 import kotlin.math.exp
+import kotlin.math.roundToInt
 
-private val MixerBg = Color(0xFF0C1017)
-private val MixerPanel = Color(0xFF151C26)
-private val MixerCard = Color(0xFF1B2432)
-private val MixerBorder = Color(0xFF2B384C)
-private val AccentCyan = Color(0xFF00D2E6)
-private val AccentTeal = Color(0xFF00BFA5)
-private val AccentAmber = Color(0xFFFFB020)
-private val AccentRed = Color(0xFFFF4D5E)
-private val TextPrimary = Color(0xFFEAF0F8)
-private val TextMuted = Color(0xFF8C9BB0)
-
-private val MixerColorScheme = darkColorScheme(
-    primary = AccentCyan,
-    onPrimary = Color(0xFF051318),
-    secondary = AccentAmber,
-    onSecondary = Color(0xFF1A1200),
-    background = MixerBg,
-    onBackground = TextPrimary,
-    surface = MixerPanel,
-    onSurface = TextPrimary,
-    outline = MixerBorder
+private val ArumDarkColors = darkColorScheme(
+    primary = Color(0xFF00E5FF),
+    secondary = Color(0xFF00E676),
+    background = Color(0xFF080D14),
+    surface = Color(0xFF121B26),
+    onPrimary = Color(0xFF001F24),
+    onBackground = Color(0xFFE6F1F8),
+    onSurface = Color(0xFFE6F1F8)
 )
 
 class MainActivity : ComponentActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         setContent {
-            MaterialTheme(colorScheme = MixerColorScheme) {
+            MaterialTheme(colorScheme = ArumDarkColors) {
                 Surface(
                     modifier = Modifier.fillMaxSize(),
-                    color = MixerBg
+                    color = MaterialTheme.colorScheme.background
                 ) {
-                    ArumMixerScreen()
+                    ArumConsoleScreen()
                 }
             }
         }
@@ -99,64 +90,70 @@ class MainActivity : ComponentActivity() {
 }
 
 @Composable
-fun ArumMixerScreen() {
-    var hostUrl by remember { mutableStateOf("http://192.168.4.1") }
-    var state by remember { mutableStateOf(DspState()) }
+private fun ArumConsoleScreen() {
+    val scope = rememberCoroutineScope()
+
+    var baseUrl by remember { mutableStateOf("http://192.168.4.1") }
+    var api by remember(baseUrl) { mutableStateOf(DspApi(baseUrl)) }
+    var dspState by remember { mutableStateOf(DspState()) }
+    var statusText by remember { mutableStateOf("Siap terhubung") }
+    var isBusy by remember { mutableStateOf(false) }
+    var autoPoll by remember { mutableStateOf(true) }
+    var activeTab by remember { mutableIntStateOf(0) } // 0: Mixer, 1: EQ/Xover, 2: FX
+
     var selectedCh by remember { mutableIntStateOf(0) }
-    var gainDb by remember { mutableFloatStateOf(0f) }
-    var statusText by remember { mutableStateOf("READY • 192.168.4.1") }
-    var isOnline by remember { mutableStateOf(false) }
-    var autoSync by remember { mutableStateOf(false) }
+    var volDraft by remember { mutableFloatStateOf(75f) }
+    var inGainDraft by remember { mutableFloatStateOf(0f) }
+    var xoverFreqDraft by remember { mutableFloatStateOf(120f) }
+    var xoverTypeDraft by remember { mutableStateOf("LPF") }
+    var customPath by remember { mutableStateOf("/api/fx") }
+    var customPayload by remember { mutableStateOf("""{"id":"loudness","value":1}""") }
 
-    val presetNames = listOf("FLAT", "HOREK", "VOCAL", "LIVE PA")
-    val inputSources = listOf("ADC/I2S", "AUX 1", "AUX 2", "BT/NET")
-    val chRoles = listOf("SUB", "LOW", "MID", "HIGH")
-    val eqLabels = listOf("60", "230", "910", "3.6k", "14k")
+    fun applyState(next: DspState, msg: String) {
+        dspState = next
+        volDraft = next.vol.toFloat()
+        val ch = selectedCh.coerceIn(0, (next.channels - 1).coerceAtLeast(0))
+        selectedCh = ch
+        inGainDraft = next.inputGain.coerceIn(next.inputGainMin, next.inputGainMax)
+        xoverFreqDraft = (next.xoverFreq.getOrElse(ch) { 120 }).toFloat()
+        xoverTypeDraft = next.xoverType.getOrElse(ch) { "LPF" }
+        statusText = msg
+    }
 
-    fun syncState() {
-        DspApi.sendCommand(hostUrl, "/api/state") { ok, msg ->
-            runCatching {
-                if (ok) {
-                    val parsed = DspApi.parseStateJson(msg)
-                    if (parsed != null) {
-                        state = parsed
-                        gainDb = parsed.gain.getOrElse(selectedCh) { 0 }.toFloat()
-                        isOnline = true
-                        statusText = "ONLINE • TRIM ${parsed.txTrim}"
-                    } else {
-                        isOnline = true
-                        statusText = "OK: ${msg.take(60)}"
-                    }
-                } else {
-                    isOnline = false
-                    statusText = "OFFLINE: ${msg.take(60)}"
-                }
-            }
+    fun runApi(label: String, action: suspend (DspApi) -> Result<DspState>) {
+        scope.launch {
+            isBusy = true
+            val result = withContext(Dispatchers.IO) { action(api) }
+            isBusy = false
+            result
+                .onSuccess { applyState(it, "$label OK (v${it.schemaVersion})") }
+                .onFailure { statusText = "$label gagal: ${it.message.orEmpty().take(90)}" }
         }
     }
 
-    LaunchedEffect(autoSync, hostUrl) {
-        while (autoSync) {
-            syncState()
-            delay(2000L)
+    LaunchedEffect(api, autoPoll) {
+        while (autoPoll) {
+            if (!isBusy) {
+                val res = withContext(Dispatchers.IO) { api.getState() }
+                res.onSuccess { applyState(it, "LIVE ${it.screen} | ${it.staIp.ifBlank { "AP" }}") }
+                    .onFailure { statusText = "Offline: ${it.message.orEmpty().take(60)}" }
+            }
+            delay(1500)
         }
     }
 
     Column(
         modifier = Modifier
             .fillMaxSize()
-            .verticalScroll(rememberScrollState())
             .padding(12.dp),
         verticalArrangement = Arrangement.spacedBy(10.dp)
     ) {
-        Surface(
-            shape = RoundedCornerShape(12.dp),
-            color = MixerPanel,
-            border = BorderStroke(1.dp, MixerBorder),
-            modifier = Modifier.fillMaxWidth()
-        ) {
+        // Header & koneksi
+        Card(colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface)) {
             Column(
-                modifier = Modifier.padding(12.dp),
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(12.dp),
                 verticalArrangement = Arrangement.spacedBy(8.dp)
             ) {
                 Row(
@@ -164,535 +161,430 @@ fun ArumMixerScreen() {
                     horizontalArrangement = Arrangement.SpaceBetween,
                     verticalAlignment = Alignment.CenterVertically
                 ) {
-                    Column {
-                        Text(
-                            text = "ARUM CONSOLE",
-                            color = TextPrimary,
-                            fontSize = 18.sp,
-                            fontWeight = FontWeight.Bold
-                        )
-                        Text(
-                            text = "DLMS v12.11 • $statusText",
-                            color = if (isOnline) AccentTeal else TextMuted,
-                            fontSize = 11.sp
-                        )
-                    }
-                    Row(
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(6.dp),
-                        modifier = Modifier
-                            .clip(RoundedCornerShape(999.dp))
-                            .background(if (isOnline) Color(0xFF0E2B29) else Color(0xFF28171C))
-                            .padding(horizontal = 10.dp, vertical = 5.dp)
-                    ) {
-                        Box(
-                            modifier = Modifier
-                                .size(8.dp)
-                                .clip(CircleShape)
-                                .background(if (isOnline) AccentTeal else AccentRed)
-                        )
-                        Text(
-                            text = if (isOnline) "LIVE" else "AP",
-                            color = if (isOnline) AccentTeal else AccentRed,
-                            fontSize = 11.sp,
-                            fontWeight = FontWeight.SemiBold
-                        )
-                    }
-                }
-
-                OutlinedTextField(
-                    value = hostUrl,
-                    onValueChange = { hostUrl = it },
-                    label = { Text("IP DSP", fontSize = 11.sp) },
-                    singleLine = true,
-                    modifier = Modifier.fillMaxWidth(),
-                    colors = OutlinedTextFieldDefaults.colors(
-                        focusedBorderColor = AccentCyan,
-                        unfocusedBorderColor = MixerBorder,
-                        focusedTextColor = TextPrimary,
-                        unfocusedTextColor = TextPrimary,
-                        focusedLabelColor = AccentCyan,
-                        unfocusedLabelColor = TextMuted
+                    Text("ARUM CONSOLE", fontSize = 18.sp, fontWeight = FontWeight.Bold, color = Color(0xFF00E5FF))
+                    FilterChip(
+                        selected = autoPoll,
+                        onClick = { autoPoll = !autoPoll },
+                        label = { Text(if (autoPoll) "AUTO SYNC" else "PAUSED") }
                     )
-                )
+                }
 
                 Row(
                     modifier = Modifier.fillMaxWidth(),
                     horizontalArrangement = Arrangement.spacedBy(8.dp),
                     verticalAlignment = Alignment.CenterVertically
                 ) {
-                    Button(
-                        onClick = {
-                            state = state.copy(mute = List(4) { true })
-                            DspApi.postJson(hostUrl, "/api/mute", """{"allMute":true}""") { ok, msg ->
-                                statusText = if (ok) "ALL MUTE" else "ERR: ${msg.take(40)}"
-                            }
-                        },
-                        colors = ButtonDefaults.buttonColors(
-                            containerColor = Color(0xFF3A161D),
-                            contentColor = AccentRed
-                        ),
-                        shape = RoundedCornerShape(8.dp),
-                        contentPadding = PaddingValues(horizontal = 12.dp, vertical = 8.dp)
-                    ) {
-                        Text("MUTE ALL", fontSize = 12.sp, fontWeight = FontWeight.Bold)
-                    }
-
-                    Button(
-                        onClick = {
-                            state = state.copy(vol = 40, gain = List(4) { 0 }, mute = List(4) { false }, inputGain = 0f)
-                            gainDb = 0f
-                            DspApi.postJson(hostUrl, "/api/gain", """{"ch":0,"gain":0,"vol":40}""") { _, _ -> }
-                            DspApi.postJson(hostUrl, "/api/input", """{"input":${state.inputSource},"inputGain":0.0}""") { _, _ -> }
-                            DspApi.postJson(hostUrl, "/api/mute", """{"allUnmute":true}""") { ok, msg ->
-                                statusText = if (ok) "0dB + UNMUTE" else "ERR: ${msg.take(40)}"
-                            }
-                        },
-                        colors = ButtonDefaults.buttonColors(
-                            containerColor = AccentAmber,
-                            contentColor = Color(0xFF151003)
-                        ),
-                        shape = RoundedCornerShape(8.dp),
-                        contentPadding = PaddingValues(horizontal = 12.dp, vertical = 8.dp)
-                    ) {
-                        Text("0dB SAFE", fontSize = 12.sp, fontWeight = FontWeight.Bold)
-                    }
-
-                    FilterChip(
-                        selected = autoSync,
-                        onClick = { autoSync = !autoSync },
-                        label = { Text(if (autoSync) "SYNC" else "MANUAL", fontSize = 11.sp) },
-                        colors = FilterChipDefaults.filterChipColors(
-                            selectedContainerColor = Color(0xFF0F2D36),
-                            selectedLabelColor = AccentCyan
-                        )
+                    OutlinedTextField(
+                        value = baseUrl,
+                        onValueChange = { baseUrl = it.trim() },
+                        modifier = Modifier.weight(1f),
+                        singleLine = true,
+                        label = { Text("ESP32 URL") }
                     )
+                    Button(onClick = { runApi("SYNC") { it.getState() } }) {
+                        Text("SYNC")
+                    }
                 }
-            }
-        }
 
-        Surface(
-            shape = RoundedCornerShape(12.dp),
-            color = MixerPanel,
-            border = BorderStroke(1.dp, MixerBorder),
-            modifier = Modifier.fillMaxWidth()
-        ) {
-            Column(
-                modifier = Modifier.padding(12.dp),
-                verticalArrangement = Arrangement.spacedBy(8.dp)
-            ) {
                 Text(
-                    text = "OUTPUT STRIP",
-                    color = TextMuted,
-                    fontSize = 11.sp,
-                    fontWeight = FontWeight.SemiBold
-                )
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.spacedBy(8.dp)
-                ) {
-                    for (ch in 0..3) {
-                        val isSelected = selectedCh == ch
-                        val muted = state.mute.getOrElse(ch) { false }
-                        val chGain = state.gain.getOrElse(ch) { 0 }
-                        Surface(
-                            shape = RoundedCornerShape(10.dp),
-                            color = if (isSelected) MixerCard else MixerBg,
-                            border = BorderStroke(
-                                width = if (isSelected) 1.5.dp else 1.dp,
-                                color = if (isSelected) AccentCyan else MixerBorder
-                            ),
-                            modifier = Modifier
-                                .weight(1f)
-                                .clickable {
-                                    selectedCh = ch
-                                    gainDb = chGain.toFloat()
-                                }
-                        ) {
-                            Column(
-                                modifier = Modifier.padding(8.dp),
-                                horizontalAlignment = Alignment.CenterHorizontally,
-                                verticalArrangement = Arrangement.spacedBy(6.dp)
-                            ) {
-                                Text(
-                                    text = "CH ${ch + 1}",
-                                    color = if (isSelected) AccentCyan else TextPrimary,
-                                    fontSize = 12.sp,
-                                    fontWeight = FontWeight.Bold
-                                )
-                                Text(
-                                    text = chRoles[ch],
-                                    color = TextMuted,
-                                    fontSize = 10.sp
-                                )
-                                val level = ((chGain + 24f) / 36f).coerceIn(0.08f, 1f)
-                                Box(
-                                    modifier = Modifier
-                                        .width(14.dp)
-                                        .height(54.dp)
-                                        .clip(RoundedCornerShape(4.dp))
-                                        .background(Color(0xFF090D12)),
-                                    contentAlignment = Alignment.BottomCenter
-                                ) {
-                                    Box(
-                                        modifier = Modifier
-                                            .fillMaxWidth()
-                                            .height((54f * level).dp)
-                                            .background(
-                                                if (muted) Color(0xFF4B2028) else AccentCyan
-                                            )
-                                    )
-                                }
-                                Text(
-                                    text = "${chGain}dB",
-                                    color = TextPrimary,
-                                    fontSize = 10.sp
-                                )
-                                Box(
-                                    modifier = Modifier
-                                        .fillMaxWidth()
-                                        .clip(RoundedCornerShape(6.dp))
-                                        .background(if (muted) AccentRed else Color(0xFF233044))
-                                        .clickable {
-                                            val nextMute = !muted
-                                            val nextList = state.mute.toMutableList().apply { this[ch] = nextMute }
-                                            state = state.copy(mute = nextList)
-                                            DspApi.postJson(
-                                                hostUrl,
-                                                "/api/mute",
-                                                """{"ch":$ch,"mute":$nextMute}"""
-                                            ) { ok, msg ->
-                                                statusText = if (ok) "CH${ch + 1} ${if (nextMute) "MUTE" else "ON"}" else "ERR: ${msg.take(30)}"
-                                            }
-                                        }
-                                        .padding(vertical = 5.dp),
-                                    contentAlignment = Alignment.Center
-                                ) {
-                                    Text(
-                                        text = if (muted) "M" else "ON",
-                                        color = if (muted) Color.White else TextPrimary,
-                                        fontSize = 10.sp,
-                                        fontWeight = FontWeight.Bold
-                                    )
-                                }
-                            }
-                        }
-                    }
-                }
-            }
-        }
-
-        Surface(
-            shape = RoundedCornerShape(12.dp),
-            color = MixerPanel,
-            border = BorderStroke(1.dp, MixerBorder),
-            modifier = Modifier.fillMaxWidth()
-        ) {
-            Column(
-                modifier = Modifier.padding(12.dp),
-                verticalArrangement = Arrangement.spacedBy(8.dp)
-            ) {
-                Text(
-                    text = "INPUT SOURCE & GAIN",
-                    color = TextMuted,
-                    fontSize = 11.sp,
-                    fontWeight = FontWeight.SemiBold
-                )
-                Row(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .horizontalScroll(rememberScrollState()),
-                    horizontalArrangement = Arrangement.spacedBy(8.dp)
-                ) {
-                    inputSources.forEachIndexed { idx, label ->
-                        FilterChip(
-                            selected = state.inputSource == idx,
-                            onClick = {
-                                state = state.copy(inputSource = idx)
-                                DspApi.postJson(
-                                    hostUrl,
-                                    "/api/input",
-                                    """{"input":$idx,"source":$idx,"inputGain":${"%.1f".format(state.inputGain)}}"""
-                                ) { ok, msg ->
-                                    statusText = if (ok) "INPUT $label" else "ERR: ${msg.take(35)}"
-                                }
-                            },
-                            label = { Text(label, fontSize = 12.sp, fontWeight = FontWeight.SemiBold) },
-                            colors = FilterChipDefaults.filterChipColors(
-                                selectedContainerColor = AccentCyan.copy(alpha = 0.22f),
-                                selectedLabelColor = AccentCyan
-                            )
-                        )
-                    }
-                }
-                Text(
-                    text = "INPUT GAIN: ${"%.1f".format(state.inputGain)} dB",
-                    color = if (state.inputGain > 6f) AccentAmber else AccentCyan,
-                    fontSize = 11.sp,
-                    fontWeight = FontWeight.Bold
-                )
-                Slider(
-                    value = state.inputGain,
-                    onValueChange = { v -> state = state.copy(inputGain = v) },
-                    onValueChangeFinished = {
-                        DspApi.postJson(
-                            hostUrl,
-                            "/api/input",
-                            """{"input":${state.inputSource},"inputGain":${"%.1f".format(state.inputGain)}}"""
-                        ) { ok, msg ->
-                            statusText = if (ok) "IN GAIN ${"%.1f".format(state.inputGain)}dB" else "ERR: ${msg.take(35)}"
-                        }
-                    },
-                    valueRange = -24f..12f,
-                    colors = SliderDefaults.colors(
-                        thumbColor = AccentAmber,
-                        activeTrackColor = AccentAmber,
-                        inactiveTrackColor = MixerBorder
-                    )
+                    text = statusText,
+                    fontSize = 12.sp,
+                    color = Color(0xFF90A4AE),
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis
                 )
             }
         }
 
-        Surface(
-            shape = RoundedCornerShape(12.dp),
-            color = MixerPanel,
-            border = BorderStroke(1.dp, MixerBorder),
-            modifier = Modifier.fillMaxWidth()
-        ) {
-            Column(
-                modifier = Modifier.padding(12.dp),
-                verticalArrangement = Arrangement.spacedBy(8.dp)
-            ) {
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.SpaceBetween
-                ) {
-                    Text(
-                        text = "PEQ CURVE • CH ${selectedCh + 1}",
-                        color = TextMuted,
-                        fontSize = 11.sp,
-                        fontWeight = FontWeight.SemiBold
-                    )
-                    Text(
-                        text = "${"%.1f".format(gainDb)} dB  |  VOL ${state.vol}%",
-                        color = AccentCyan,
-                        fontSize = 11.sp,
-                        fontWeight = FontWeight.Bold
-                    )
-                }
-
-                MixerCurveCanvas(
-                    eqDb = state.eq,
-                    activeGainDb = gainDb,
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .height(124.dp)
-                        .clip(RoundedCornerShape(8.dp))
-                        .background(Color(0xFF0A0F16))
-                )
-
-                Slider(
-                    value = gainDb,
-                    onValueChange = { gainDb = it },
-                    valueRange = -24f..12f,
-                    colors = SliderDefaults.colors(
-                        thumbColor = AccentCyan,
-                        activeTrackColor = AccentCyan,
-                        inactiveTrackColor = MixerBorder
-                    )
-                )
-
-                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                    Button(
-                        onClick = {
-                            val gInt = gainDb.toInt()
-                            val nextGain = state.gain.toMutableList().apply { this[selectedCh] = gInt }
-                            state = state.copy(gain = nextGain)
-                            DspApi.postJson(
-                                hostUrl,
-                                "/api/gain",
-                                """{"ch":$selectedCh,"gain":$gInt,"vol":${state.vol}}"""
-                            ) { ok, msg ->
-                                statusText = if (ok) "GAIN OK" else "ERR: ${msg.take(40)}"
-                            }
-                        },
-                        colors = ButtonDefaults.buttonColors(
-                            containerColor = AccentCyan,
-                            contentColor = Color(0xFF041318)
-                        ),
-                        shape = RoundedCornerShape(8.dp)
-                    ) {
-                        Text("APPLY GAIN", fontSize = 12.sp, fontWeight = FontWeight.Bold)
-                    }
-
-                    OutlinedButton(
-                        onClick = { syncState() },
-                        border = BorderStroke(1.dp, MixerBorder),
-                        shape = RoundedCornerShape(8.dp)
-                    ) {
-                        Text("POLL", color = TextPrimary, fontSize = 12.sp)
-                    }
-                }
-            }
-        }
-
-        Surface(
-            shape = RoundedCornerShape(12.dp),
-            color = MixerPanel,
-            border = BorderStroke(1.dp, MixerBorder),
-            modifier = Modifier.fillMaxWidth()
-        ) {
-            Column(
-                modifier = Modifier.padding(12.dp),
-                verticalArrangement = Arrangement.spacedBy(8.dp)
-            ) {
-                Text(
-                    text = "5-BAND EQ",
-                    color = TextMuted,
-                    fontSize = 11.sp,
-                    fontWeight = FontWeight.SemiBold
-                )
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.spacedBy(6.dp)
-                ) {
-                    for (b in 0..4) {
-                        val db = state.eq.getOrElse(b) { 0 }
-                        Column(
-                            modifier = Modifier
-                                .weight(1f)
-                                .clip(RoundedCornerShape(8.dp))
-                                .background(MixerBg)
-                                .padding(vertical = 8.dp, horizontal = 4.dp),
-                            horizontalAlignment = Alignment.CenterHorizontally,
-                            verticalArrangement = Arrangement.spacedBy(4.dp)
-                        ) {
-                            Text(eqLabels[b], color = TextMuted, fontSize = 10.sp)
-                            Text(
-                                text = if (db > 0) "+$db" else "$db",
-                                color = if (db == 0) TextPrimary else AccentAmber,
-                                fontSize = 12.sp,
-                                fontWeight = FontWeight.Bold
-                            )
-                            Row(horizontalArrangement = Arrangement.spacedBy(4.dp)) {
-                                OutlinedButton(
-                                    onClick = {
-                                        val nextDb = (db - 1).coerceIn(-12, 12)
-                                        val list = state.eq.toMutableList().apply { this[b] = nextDb }
-                                        state = state.copy(eq = list)
-                                        DspApi.postJson(hostUrl, "/api/eq", """{"band":$b,"db":$nextDb}""") { ok, msg ->
-                                            statusText = if (ok) "EQ ${eqLabels[b]}: $nextDb" else "ERR: ${msg.take(30)}"
-                                        }
-                                    },
-                                    contentPadding = PaddingValues(0.dp),
-                                    modifier = Modifier.size(28.dp),
-                                    border = BorderStroke(1.dp, MixerBorder)
-                                ) { Text("-", color = TextPrimary, fontSize = 13.sp) }
-                                OutlinedButton(
-                                    onClick = {
-                                        val nextDb = (db + 1).coerceIn(-12, 12)
-                                        val list = state.eq.toMutableList().apply { this[b] = nextDb }
-                                        state = state.copy(eq = list)
-                                        DspApi.postJson(hostUrl, "/api/eq", """{"band":$b,"db":$nextDb}""") { ok, msg ->
-                                            statusText = if (ok) "EQ ${eqLabels[b]}: $nextDb" else "ERR: ${msg.take(30)}"
-                                        }
-                                    },
-                                    contentPadding = PaddingValues(0.dp),
-                                    modifier = Modifier.size(28.dp),
-                                    border = BorderStroke(1.dp, MixerBorder)
-                                ) { Text("+", color = TextPrimary, fontSize = 13.sp) }
-                            }
-                        }
-                    }
-                }
-            }
-        }
-
+        // Navigasi tab
         Row(
             modifier = Modifier
                 .fillMaxWidth()
                 .horizontalScroll(rememberScrollState()),
             horizontalArrangement = Arrangement.spacedBy(8.dp)
         ) {
-            presetNames.forEachIndexed { idx, label ->
+            listOf("MIXER", "EQ & XOVER", "FX & RAW").forEachIndexed { idx, title ->
                 FilterChip(
-                    selected = state.preset == idx,
-                    onClick = {
-                        state = state.copy(preset = idx)
-                        DspApi.postJson(hostUrl, "/api/preset", """{"preset":$idx}""") { ok, msg ->
-                            statusText = if (ok) "PRESET $label" else "ERR: ${msg.take(30)}"
-                        }
-                    },
-                    label = { Text(label, fontSize = 12.sp, fontWeight = FontWeight.SemiBold) },
-                    colors = FilterChipDefaults.filterChipColors(
-                        selectedContainerColor = AccentTeal.copy(alpha = 0.22f),
-                        selectedLabelColor = AccentTeal
-                    )
+                    selected = activeTab == idx,
+                    onClick = { activeTab = idx },
+                    label = { Text(title) }
                 )
             }
         }
 
-        Spacer(modifier = Modifier.height(6.dp))
+        when (activeTab) {
+            0 -> MixerTab(
+                state = dspState,
+                selectedCh = selectedCh,
+                volDraft = volDraft,
+                inGainDraft = inGainDraft,
+                onSelectCh = { ch ->
+                    selectedCh = ch
+                    xoverFreqDraft = (dspState.xoverFreq.getOrElse(ch) { 120 }).toFloat()
+                    xoverTypeDraft = dspState.xoverType.getOrElse(ch) { "LPF" }
+                },
+                onVolChange = { volDraft = it },
+                onVolCommit = { v -> runApi("VOL") { it.setVol(v.roundToInt()) } },
+                onInputSource = { src -> runApi("SRC") { it.setInput(source = src, gainDb = inGainDraft) } },
+                onInGainChange = { inGainDraft = it },
+                onInGainCommit = { g -> runApi("IN GAIN") { it.setInput(source = dspState.inputSource, gainDb = g) } },
+                onToggleMute = { ch ->
+                    val nextMute = !(dspState.mute.getOrElse(ch) { false })
+                    runApi("MUTE CH${ch + 1}") { it.setMute(ch, nextMute) }
+                },
+                onAllMute = { allMute -> runApi(if (allMute) "MUTE ALL" else "UNMUTE") { it.setAllMute(allMute) } },
+                onChGainStep = { ch, delta ->
+                    val nextGain = ((dspState.gain.getOrElse(ch) { 0 }) + delta).coerceIn(-12, 12)
+                    runApi("GAIN CH${ch + 1}") { it.setChannelGain(ch, nextGain) }
+                },
+                onPreset = { p -> runApi("PRESET $p") { it.setPreset(p) } }
+            )
+
+            1 -> EqXoverTab(
+                state = dspState,
+                selectedCh = selectedCh,
+                xoverFreqDraft = xoverFreqDraft,
+                xoverTypeDraft = xoverTypeDraft,
+                onSelectCh = { ch ->
+                    selectedCh = ch
+                    xoverFreqDraft = (dspState.xoverFreq.getOrElse(ch) { 120 }).toFloat()
+                    xoverTypeDraft = dspState.xoverType.getOrElse(ch) { "LPF" }
+                },
+                onEqStep = { band, delta ->
+                    val nextDb = ((dspState.eq.getOrElse(band) { 0 }) + delta).coerceIn(-12, 12)
+                    runApi("EQ B$band") { it.setEqBand(band, nextDb) }
+                },
+                onXoverFreqChange = { xoverFreqDraft = it },
+                onXoverTypeChange = { xoverTypeDraft = it },
+                onApplyXover = {
+                    runApi("XOVER") { it.setCrossover(selectedCh, xoverFreqDraft.roundToInt(), xoverTypeDraft) }
+                }
+            )
+
+            else -> FxAndRawTab(
+                state = dspState,
+                customPath = customPath,
+                customPayload = customPayload,
+                onCustomPathChange = { customPath = it },
+                onCustomPayloadChange = { customPayload = it },
+                onFxStep = { meta, delta ->
+                    val cur = dspState.fxValues[meta.id] ?: meta.min
+                    val next = (cur + delta * meta.step).coerceIn(meta.min, meta.max)
+                    runApi(meta.name) { it.setFx(meta.id, next.toFloat()) }
+                },
+                onMicVoice = { voice -> runApi("VOICE") { it.setMicVoice(voice) } },
+                onSendRaw = {
+                    runApi("POST") {
+                        val json = JSONObject(customPayload)
+                        it.postJson(customPath, json)
+                    }
+                }
+            )
+        }
     }
 }
 
 @Composable
-fun MixerCurveCanvas(
-    eqDb: List<Int>,
-    activeGainDb: Float,
-    modifier: Modifier = Modifier
+private fun MixerTab(
+    state: DspState,
+    selectedCh: Int,
+    volDraft: Float,
+    inGainDraft: Float,
+    onSelectCh: (Int) -> Unit,
+    onVolChange: (Float) -> Unit,
+    onVolCommit: (Float) -> Unit,
+    onInputSource: (Int) -> Unit,
+    onInGainChange: (Float) -> Unit,
+    onInGainCommit: (Float) -> Unit,
+    onToggleMute: (Int) -> Unit,
+    onAllMute: (Boolean) -> Unit,
+    onChGainStep: (Int, Int) -> Unit,
+    onPreset: (Int) -> Unit
 ) {
-    Canvas(modifier = modifier) {
-        val midY = size.height / 2f
-        val gridColor = Color(0xFF1D293B)
-        for (i in 1..4) {
-            val x = size.width * (i / 5f)
-            drawLine(gridColor, Offset(x, 0f), Offset(x, size.height), strokeWidth = 1f)
-        }
-        drawLine(Color(0xFF364863), Offset(0f, midY), Offset(size.width, midY), strokeWidth = 1.5f)
+    LazyColumn(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+        item {
+            Card(colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface)) {
+                Column(modifier = Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Text("MASTER VOL: ${volDraft.roundToInt()}%", fontWeight = FontWeight.SemiBold)
+                    Slider(
+                        value = volDraft,
+                        onValueChange = onVolChange,
+                        onValueChangeFinished = { onVolCommit(volDraft) },
+                        valueRange = 0f..100f
+                    )
 
-        val centers = listOf(0.10f, 0.30f, 0.50f, 0.72f, 0.90f)
-        val path = Path()
-        val fillPath = Path()
-        val steps = 64
+                    Text("INPUT SOURCE", fontSize = 12.sp, color = Color(0xFF90A4AE))
+                    Row(
+                        modifier = Modifier.horizontalScroll(rememberScrollState()),
+                        horizontalArrangement = Arrangement.spacedBy(6.dp)
+                    ) {
+                        listOf("ADC/I2S", "AUX 1", "AUX 2", "BT/NET").forEachIndexed { idx, label ->
+                            FilterChip(
+                                selected = state.inputSource == idx,
+                                onClick = { onInputSource(idx) },
+                                label = { Text(label) }
+                            )
+                        }
+                    }
 
-        for (i in 0..steps) {
-            val t = i.toFloat() / steps
-            val x = t * size.width
-            var sum = 0f
-            for (b in 0..4) {
-                val bandDb = eqDb.getOrElse(b) { 0 }.toFloat()
-                val d = (t - centers[b]) * 9f
-                sum += bandDb * exp(-(d * d).toDouble()).toFloat()
-            }
-            val gNorm = (t - 0.5f) * 3.5f
-            val gainBell = exp(-(gNorm * gNorm).toDouble()).toFloat()
-            val totalDb = (sum * 0.7f) + (activeGainDb * 0.35f * gainBell)
-            val y = (midY - (totalDb / 14f) * (size.height * 0.42f))
-                .coerceIn(8f, size.height - 8f)
-
-            if (i == 0) {
-                path.moveTo(x, y)
-                fillPath.moveTo(x, size.height)
-                fillPath.lineTo(x, y)
-            } else {
-                path.lineTo(x, y)
-                fillPath.lineTo(x, y)
+                    Text("INPUT TRIM: ${String.format("%.1f", inGainDraft)} dB", fontSize = 12.sp)
+                    Slider(
+                        value = inGainDraft,
+                        onValueChange = onInGainChange,
+                        onValueChangeFinished = { onInGainCommit(inGainDraft) },
+                        valueRange = state.inputGainMin..state.inputGainMax
+                    )
+                }
             }
         }
-        fillPath.lineTo(size.width, size.height)
-        fillPath.close()
 
-        drawPath(
-            path = fillPath,
-            brush = Brush.verticalGradient(
-                colors = listOf(AccentCyan.copy(alpha = 0.28f), Color.Transparent)
-            )
-        )
-        drawPath(
-            path = path,
-            color = AccentCyan,
-            style = Stroke(width = 3f)
-        )
+        item {
+            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                OutlinedButton(onClick = { onAllMute(true) }, modifier = Modifier.weight(1f)) { Text("MUTE ALL") }
+                OutlinedButton(onClick = { onAllMute(false) }, modifier = Modifier.weight(1f)) { Text("UNMUTE") }
+            }
+        }
+
+        items(state.channels.coerceAtLeast(4)) { ch ->
+            val muted = state.mute.getOrElse(ch) { false }
+            val gain = state.gain.getOrElse(ch) { 0 }
+            val isSel = selectedCh == ch
+            Card(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .border(
+                        width = if (isSel) 2.dp else 1.dp,
+                        color = if (isSel) Color(0xFF00E5FF) else Color(0xFF263238),
+                        shape = RoundedCornerShape(12.dp)
+                    )
+                    .clickable { onSelectCh(ch) },
+                colors = CardDefaults.cardColors(
+                    containerColor = if (muted) Color(0xFF3A1216) else MaterialTheme.colorScheme.surface
+                )
+            ) {
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(12.dp),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Column {
+                        Text("CH ${ch + 1}", fontWeight = FontWeight.Bold)
+                        Text("Gain: ${if (gain > 0) "+$gain" else "$gain"} dB", fontSize = 12.sp)
+                    }
+                    Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                        OutlinedButton(onClick = { onChGainStep(ch, -1) }) { Text("-") }
+                        OutlinedButton(onClick = { onChGainStep(ch, 1) }) { Text("+") }
+                        Button(
+                            onClick = { onToggleMute(ch) },
+                            colors = ButtonDefaults.buttonColors(
+                                containerColor = if (muted) Color(0xFFD32F2F) else Color(0xFF00BFA5)
+                            )
+                        ) {
+                            Text(if (muted) "MUTED" else "LIVE")
+                        }
+                    }
+                }
+            }
+        }
+
+        item {
+            Text("PRESET", fontWeight = FontWeight.SemiBold)
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .horizontalScroll(rememberScrollState()),
+                horizontalArrangement = Arrangement.spacedBy(6.dp)
+            ) {
+                listOf("FLAT", "HOREK", "VOCAL", "LIVE PA").forEachIndexed { idx, name ->
+                    FilterChip(
+                        selected = state.preset == idx,
+                        onClick = { onPreset(idx) },
+                        label = { Text(name) }
+                    )
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun EqXoverTab(
+    state: DspState,
+    selectedCh: Int,
+    xoverFreqDraft: Float,
+    xoverTypeDraft: String,
+    onSelectCh: (Int) -> Unit,
+    onEqStep: (Int, Int) -> Unit,
+    onXoverFreqChange: (Float) -> Unit,
+    onXoverTypeChange: (String) -> Unit,
+    onApplyXover: () -> Unit
+) {
+    val freqLabels = listOf("60Hz", "230Hz", "910Hz", "3.6k", "14k")
+    LazyColumn(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+        item {
+            Card(colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface)) {
+                Column(modifier = Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Text("PEQ CURVE", fontWeight = FontWeight.SemiBold)
+                    Canvas(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .height(110.dp)
+                            .background(Color(0xFF05080D), RoundedCornerShape(8.dp))
+                    ) {
+                        val midY = size.height / 2f
+                        drawLine(Color(0xFF263238), Offset(0f, midY), Offset(size.width, midY), 1.5f)
+                        val centers = listOf(0.08f, 0.29f, 0.50f, 0.71f, 0.92f)
+                        val path = Path()
+                        val steps = 64
+                        for (i in 0..steps) {
+                            val nx = i.toFloat() / steps
+                            var num = 0f
+                            var den = 0f
+                            for (b in 0 until 5) {
+                                val dx = (nx - centers[b]) / 0.16f
+                                val w = exp(-(dx * dx))
+                                num += (state.eq.getOrElse(b) { 0 }) * w
+                                den += w
+                            }
+                            val db = if (den < 0.001f) 0f else (num / den).coerceIn(-12f, 12f)
+                            val x = nx * size.width
+                            val y = midY - (db / 12f) * (size.height * 0.42f)
+                            if (i == 0) path.moveTo(x, y) else path.lineTo(x, y)
+                        }
+                        drawPath(path, color = Color(0xFF00E5FF), style = Stroke(width = 3f, cap = StrokeCap.Round))
+                    }
+
+                    Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                        for (b in 0 until state.peqBands.coerceAtLeast(5)) {
+                            val db = state.eq.getOrElse(b) { 0 }
+                            Column(
+                                modifier = Modifier
+                                    .weight(1f)
+                                    .background(Color(0xFF1A2634), RoundedCornerShape(8.dp))
+                                    .padding(6.dp),
+                                horizontalAlignment = Alignment.CenterHorizontally
+                            ) {
+                                Text(freqLabels.getOrElse(b) { "B$b" }, fontSize = 10.sp)
+                                Text("${if (db > 0) "+$db" else "$db"}", fontWeight = FontWeight.Bold, fontSize = 12.sp)
+                                Row {
+                                    Text("-", modifier = Modifier.clickable { onEqStep(b, -1) }.padding(horizontal = 6.dp))
+                                    Text("+", modifier = Modifier.clickable { onEqStep(b, 1) }.padding(horizontal = 6.dp))
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+
+        item {
+            Card(colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface)) {
+                Column(modifier = Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Text("CROSSOVER CH ${selectedCh + 1}", fontWeight = FontWeight.SemiBold)
+                    Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                        for (ch in 0 until 4) {
+                            FilterChip(
+                                selected = selectedCh == ch,
+                                onClick = { onSelectCh(ch) },
+                                label = { Text("CH ${ch + 1}") }
+                            )
+                        }
+                    }
+                    Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                        listOf("LPF", "BPF", "HPF").forEach { t ->
+                            FilterChip(
+                                selected = xoverTypeDraft == t,
+                                onClick = { onXoverTypeChange(t) },
+                                label = { Text(t) }
+                            )
+                        }
+                    }
+                    Text("FREQ: ${xoverFreqDraft.roundToInt()} Hz")
+                    Slider(
+                        value = xoverFreqDraft,
+                        onValueChange = onXoverFreqChange,
+                        valueRange = 40f..12000f
+                    )
+                    Button(onClick = onApplyXover, modifier = Modifier.fillMaxWidth()) {
+                        Text("APPLY CROSSOVER")
+                    }
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun FxAndRawTab(
+    state: DspState,
+    customPath: String,
+    customPayload: String,
+    onCustomPathChange: (String) -> Unit,
+    onCustomPayloadChange: (String) -> Unit,
+    onFxStep: (FxMeta, Int) -> Unit,
+    onMicVoice: (Int) -> Unit,
+    onSendRaw: () -> Unit
+) {
+    LazyColumn(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+        item {
+            Card(colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface)) {
+                Column(modifier = Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                    Text("MIC VOICE: ${state.micVoice}", fontWeight = FontWeight.SemiBold)
+                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        OutlinedButton(onClick = { onMicVoice((state.micVoice - 1).coerceAtLeast(0)) }) { Text("PREV") }
+                        OutlinedButton(onClick = { onMicVoice((state.micVoice + 1).coerceAtMost(30)) }) { Text("NEXT") }
+                    }
+                }
+            }
+        }
+
+        items(state.fxMeta, key = { it.id }) { meta ->
+            val cur = state.fxValues[meta.id] ?: meta.min
+            Card(colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface)) {
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(horizontal = 12.dp, vertical = 10.dp),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Column(modifier = Modifier.weight(1f)) {
+                        Text(meta.name.ifBlank { meta.id }, fontWeight = FontWeight.SemiBold)
+                        Text("$cur ${meta.unit}".trim(), fontSize = 12.sp, color = Color(0xFF00E676))
+                    }
+                    Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                        OutlinedButton(onClick = { onFxStep(meta, -1) }) { Text("-") }
+                        OutlinedButton(onClick = { onFxStep(meta, 1) }) { Text("+") }
+                    }
+                }
+            }
+        }
+
+        item {
+            Card(colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface)) {
+                Column(modifier = Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Text("CUSTOM POST", fontWeight = FontWeight.SemiBold)
+                    OutlinedTextField(
+                        value = customPath,
+                        onValueChange = onCustomPathChange,
+                        modifier = Modifier.fillMaxWidth(),
+                        singleLine = true,
+                        label = { Text("Path") }
+                    )
+                    OutlinedTextField(
+                        value = customPayload,
+                        onValueChange = onCustomPayloadChange,
+                        modifier = Modifier.fillMaxWidth(),
+                        label = { Text("JSON Payload") }
+                    )
+                    Button(onClick = onSendRaw, modifier = Modifier.fillMaxWidth()) {
+                        Spacer(Modifier.width(4.dp))
+                        Text("SEND POST")
+                    }
+                }
+            }
+        }
     }
 }
