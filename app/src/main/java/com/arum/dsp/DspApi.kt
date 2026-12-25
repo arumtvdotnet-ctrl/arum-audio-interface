@@ -9,6 +9,8 @@ import java.net.URLEncoder
 data class DspState(
     val vol: Int = 75,
     val preset: Int = 0,
+    val inputSource: Int = 0,
+    val inputGain: Float = 0f,
     val mute: List<Boolean> = List(4) { false },
     val gain: List<Int> = List(4) { 0 },
     val eq: List<Int> = List(5) { 0 },
@@ -86,9 +88,22 @@ object DspApi {
             val muteArr = j.optJSONArray("mute")
             val gainArr = j.optJSONArray("gain")
             val eqArr = j.optJSONArray("eq")
+            val src = when {
+                j.has("input") -> j.optInt("input", 0)
+                j.has("source") -> j.optInt("source", 0)
+                else -> 0
+            }.coerceIn(0, 3)
+            val inGain = when {
+                j.has("inputGain") -> j.optDouble("inputGain", 0.0).toFloat()
+                j.has("inGain") -> j.optDouble("inGain", 0.0).toFloat()
+                else -> 0f
+            }.coerceIn(-24f, 12f)
+
             DspState(
                 vol = j.optInt("vol", 75).coerceIn(0, 100),
                 preset = j.optInt("preset", 0).coerceIn(0, 3),
+                inputSource = src,
+                inputGain = inGain,
                 mute = List(4) { i -> muteArr?.optBoolean(i, false) ?: false },
                 gain = List(4) { i -> gainArr?.optInt(i, 0) ?: 0 },
                 eq = List(5) { i -> eqArr?.optInt(i, 0) ?: 0 },
