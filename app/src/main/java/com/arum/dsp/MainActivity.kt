@@ -57,6 +57,7 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import kotlinx.coroutines.delay
+import kotlin.math.exp
 
 private val MixerBg = Color(0xFF0C1017)
 private val MixerPanel = Color(0xFF151C26)
@@ -147,7 +148,6 @@ fun ArumMixerScreen() {
             .padding(12.dp),
         verticalArrangement = Arrangement.spacedBy(10.dp)
     ) {
-        // Top Console Header
         Surface(
             shape = RoundedCornerShape(12.dp),
             color = MixerPanel,
@@ -269,7 +269,6 @@ fun ArumMixerScreen() {
             }
         }
 
-        // 4-Channel Mixer Strip
         Surface(
             shape = RoundedCornerShape(12.dp),
             color = MixerPanel,
@@ -324,7 +323,6 @@ fun ArumMixerScreen() {
                                     color = TextMuted,
                                     fontSize = 10.sp
                                 )
-                                // Mini fader bar
                                 val level = ((chGain + 24f) / 36f).coerceIn(0.08f, 1f)
                                 Box(
                                     modifier = Modifier
@@ -382,7 +380,6 @@ fun ArumMixerScreen() {
             }
         }
 
-        // RTA / PEQ Curve + Gain Control
         Surface(
             shape = RoundedCornerShape(12.dp),
             color = MixerPanel,
@@ -466,7 +463,6 @@ fun ArumMixerScreen() {
             }
         }
 
-        // 5-Band Parametric EQ Strip
         Surface(
             shape = RoundedCornerShape(12.dp),
             color = MixerPanel,
@@ -539,7 +535,6 @@ fun ArumMixerScreen() {
             }
         }
 
-        // Preset Bar
         Row(
             modifier = Modifier
                 .fillMaxWidth()
@@ -595,9 +590,10 @@ fun MixerCurveCanvas(
             for (b in 0..4) {
                 val bandDb = eqDb.getOrElse(b) { 0 }.toFloat()
                 val d = (t - centers[b]) * 9f
-                sum += bandDb * kotlin.math.exp(-(d * d)).toFloat()
+                sum += bandDb * exp(-(d * d).toDouble()).toFloat()
             }
-            val gainBell = kotlin.math.exp(-kotlin.math.pow((t - 0.5f) * 3.5f, 2.0)).toFloat()
+            val gNorm = (t - 0.5f) * 3.5f
+            val gainBell = exp(-(gNorm * gNorm).toDouble()).toFloat()
             val totalDb = (sum * 0.7f) + (activeGainDb * 0.35f * gainBell)
             val y = (midY - (totalDb / 14f) * (size.height * 0.42f))
                 .coerceIn(8f, size.height - 8f)
