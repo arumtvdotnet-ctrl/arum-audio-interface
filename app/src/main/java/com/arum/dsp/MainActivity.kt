@@ -11,95 +11,72 @@ import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.unit.dp
-import com.google.gson.annotations.SerializedName
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
-import okhttp3.OkHttpClient
-import retrofit2.Retrofit
-import retrofit2.converter.gson.GsonConverterFactory
-import retrofit2.http.Body
-import retrofit2.http.GET
-import retrofit2.http.POST
-import java.util.concurrent.TimeUnit
+import org.json.JSONObject
+import java.io.BufferedReader
+import java.io.InputStreamReader
+import java.io.OutputStreamWriter
+import java.net.HttpURLConnection
+import java.net.URL
 
-data class DspStateDto(
+data class DspUi(
     val vol: Int = 75,
     val preset: Int = 0,
-    val micVoice: Int = 0,
     val mute: List<Boolean> = List(4) { false },
     val gain: List<Int> = List(4) { 0 },
     val eq: List<Int> = List(5) { 0 },
-    val xoverFreq: List<Int> = listOf(120, 450, 2200, 6500),
-    val fx: List<Int> = emptyList(),
-    val txTrim: Float? = null
+    val txTrim: String = "0.05"
 )
 
-data class MuteRequest(
-    val ch: Int? = null,
-    val mute: Boolean? = null,
-    val allMute: Boolean? = null,
-    val allUnmute: Boolean? = null
-)
+private object DspHttp {
+    private const val BASE = "http://192.168.4.1"
 
-data class GainRequest(
-    val ch: Int,
-    val gain: Int,
-    val vol: Int? = null
-)
+    fun getState(): DspUi {
+        val conn = (URL("$BASE/api/state").openConnection() as HttpURLConnection).apply {
+            requestMethod = "GET"
+            connectTimeout = 2000
+            readTimeout = 2000
+        }
+        return conn.useText { body ->
+            val j = JSONObject(body)
+            val muteArr = j.optJSONArray("mute")
+            val gainArr = j.optJSONArray("gain")
+            val eqArr = j.optJSONArray("eq")
+            DspUi(
+                vol = j.optInt("vol", 75).coerceIn(0, 100),
+                preset = j.optInt("preset", 0).coerceIn(0, 3),
+                mute = List(4) { i -> muteArr?.optBoolean(i, false) ?: false },
+                gain = List(4) { i -> gainArr?.optInt(i, 0) ?: 0 },
+                eq = List(5) { i -> eqArr?.optInt(i, 0) ?: 0 },
+                txTrim = if (j.has("txTrim")) j.optDouble("txTrim", 0.05).toString() else "0.05"
+            )
+        }
+    }
 
-data class EqRequest(
-    val band: Int,
-    val db: Int
-)
+    fun postJson(path: String, jsonBody: String) {
+        val conn = (URL("$BASE$path").openConnection() as HttpURLConnection).apply {
+            requestMethod = "POST"
+            doOutput = true
+            connectTimeout = 2000
+            readTimeout = 2000
+            setRequestProperty("Content-Type", "application/json; charset=utf-8")
+        }
+        OutputStreamWriter(conn.outputStream, Charsets.UTF_8).use { it.write(jsonBody) }
+        conn.useText { }
+    }
 
-data class FxRequest(
-    val id: Int? = null,
-    @SerializedName("val") val value: Int? = null,
-    val micVoice: Int? = null
-)
-
-data class PresetRequest(
-    val preset: Int
-)
-
-data class ApiOkResponse(val ok: Boolean = false)
-
-interface ArumDspApi {
-    @GET("api/state")
-    suspend fun getState(): DspStateDto
-
-    @POST("api/mute")
-    suspend fun setMute(@Body req: MuteRequest): ApiOkResponse
-
-    @POST("api/gain")
-    suspend fun setGain(@Body req: GainRequest): ApiOkResponse
-
-    @POST("api/eq")
-    suspend fun setEq(@Body req: EqRequest): ApiOkResponse
-
-    @POST("api/fx")
-    suspend fun setFx(@Body req: FxRequest): ApiOkResponse
-
-    @POST("api/preset")
-    suspend fun setPreset(@Body req: PresetRequest): ApiOkResponse
-}
-
-object DspClient {
-    private val okHttp = OkHttpClient.Builder()
-        .connectTimeout(2, TimeUnit.SECONDS)
-        .readTimeout(2, TimeUnit.SECONDS)
-        .writeTimeout(2, TimeUnit.SECONDS)
-        .build()
-
-    val api: ArumDspApi by lazy {
-        Retrofit.Builder()
-            .baseUrl("http://192.168.4.1/")
-            .client(okHttp)
-            .addConverterFactory(GsonConverterFactory.create())
-            .build()
-            .create(ArumDspApi::class.java)
+    private inline fun <T> HttpURLConnection.useText(block: (String) -> T): T {
+        try {
+            val stream = if (responseCode in 200..299) inputStream else errorStream
+            val text = BufferedReader(InputStreamReader(stream)).use { it.readText() }
+            if (responseCode !in 200..299) error("HTTP $responseCode")
+            return block(text)
+        } finally {
+            disconnect()
+        }
     }
 }
 
@@ -119,12 +96,12 @@ class MainActivity : ComponentActivity() {
 @Composable
 fun ArumAudioScreen() {
     val scope = rememberCoroutineScope()
-    var state by remember { mutableStateOf(DspStateDto()) }
+    var state by remember { mutableStateOf(DspUi()) }
     var connected by remember { mutableStateOf(false) }
     var syncing by remember { mutableStateOf(false) }
     var statusText by remember { mutableStateOf("Menunggu AP 192.168.4.1") }
-    var selectedCh by remember { mutableIntStateOf(0) }
-    var lastEditMs by remember { mutableLongStateOf(0L) }
+    var selectedCh by remember { mutableStateOf(0) }
+    var lastEditMs by remember { mutableStateOf(0L) }
 
     val presetNames = listOf("FLAT", "HOREK", "VOCAL", "LIVE PA")
     val chRoles = listOf("SUB", "LOW", "MID", "HIGH")
@@ -132,10 +109,10 @@ fun ArumAudioScreen() {
 
     suspend fun fetchState() {
         try {
-            val res = withContext(Dispatchers.IO) { DspClient.api.getState() }
+            val res = withContext(Dispatchers.IO) { DspHttp.getState() }
             state = res
             connected = true
-            statusText = "Terhubung • TRIM ${res.txTrim ?: 0.05f}"
+            statusText = "Terhubung • TRIM ${res.txTrim}"
         } catch (e: Exception) {
             connected = false
             statusText = "Offline: ${e.message ?: "cek WiFi"}"
@@ -168,9 +145,7 @@ fun ArumAudioScreen() {
     }
 
     Column(
-        modifier = Modifier
-            .fillMaxSize()
-            .padding(16.dp),
+        modifier = Modifier.fillMaxSize().padding(16.dp),
         verticalArrangement = Arrangement.spacedBy(12.dp)
     ) {
         Row(
@@ -192,7 +167,7 @@ fun ArumAudioScreen() {
             OutlinedButton(
                 onClick = {
                     state = state.copy(mute = List(4) { true })
-                    sendAction { DspClient.api.setMute(MuteRequest(allMute = true)) }
+                    sendAction { DspHttp.postJson("/api/mute", """{"allMute":true}""") }
                 }
             ) { Text("ALL MUTE") }
 
@@ -201,9 +176,10 @@ fun ArumAudioScreen() {
                     state = state.copy(vol = 40, gain = List(4) { 0 }, mute = List(4) { false })
                     sendAction {
                         for (ch in 0..3) {
-                            DspClient.api.setGain(GainRequest(ch = ch, gain = 0, vol = if (ch == 0) 40 else null))
+                            val body = if (ch == 0) """{"ch":0,"gain":0,"vol":40}""" else """{"ch":$ch,"gain":0}"""
+                            DspHttp.postJson("/api/gain", body)
                         }
-                        DspClient.api.setMute(MuteRequest(allUnmute = true))
+                        DspHttp.postJson("/api/mute", """{"allUnmute":true}""")
                     }
                 }
             ) { Text("0dB + UNMUTE") }
@@ -216,31 +192,25 @@ fun ArumAudioScreen() {
                 val volInt = v.toInt().coerceIn(0, 100)
                 val g = state.gain.getOrElse(selectedCh) { 0 }
                 state = state.copy(vol = volInt)
-                sendAction { DspClient.api.setGain(GainRequest(ch = selectedCh, gain = g, vol = volInt)) }
+                sendAction { DspHttp.postJson("/api/gain", """{"ch":$selectedCh,"gain":$g,"vol":$volInt}""") }
             },
             valueRange = 0f..100f
         )
 
-        Row(
-            modifier = Modifier.fillMaxWidth(),
-            horizontalArrangement = Arrangement.spacedBy(8.dp)
-        ) {
+        Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
             for (ch in 0..3) {
                 val muted = state.mute.getOrElse(ch) { false }
                 ElevatedCard(
                     onClick = {
                         selectedCh = ch
                         val nextMute = !muted
-                        val nextList = state.mute.toMutableList().apply { if (size == 4) this[ch] = nextMute }
+                        val nextList = state.mute.toMutableList().apply { this[ch] = nextMute }
                         state = state.copy(mute = nextList)
-                        sendAction { DspClient.api.setMute(MuteRequest(ch = ch, mute = nextMute)) }
+                        sendAction { DspHttp.postJson("/api/mute", """{"ch":$ch,"mute":$nextMute}""") }
                     },
                     modifier = Modifier.weight(1f)
                 ) {
-                    Column(
-                        modifier = Modifier.padding(10.dp),
-                        horizontalAlignment = Alignment.CenterHorizontally
-                    ) {
+                    Column(modifier = Modifier.padding(10.dp), horizontalAlignment = Alignment.CenterHorizontally) {
                         Text("CH ${ch + 1}", style = MaterialTheme.typography.titleSmall)
                         Text(if (muted) "MUTE" else chRoles[ch], style = MaterialTheme.typography.bodySmall)
                         Text("${state.gain.getOrElse(ch) { 0 }} dB", style = MaterialTheme.typography.labelSmall)
@@ -250,33 +220,27 @@ fun ArumAudioScreen() {
         }
 
         Text("5-Band EQ (CH ${selectedCh + 1})", style = MaterialTheme.typography.titleMedium)
-        Row(
-            modifier = Modifier.fillMaxWidth(),
-            horizontalArrangement = Arrangement.spacedBy(6.dp)
-        ) {
+        Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
             for (b in 0..4) {
                 val db = state.eq.getOrElse(b) { 0 }
-                Column(
-                    modifier = Modifier.weight(1f),
-                    horizontalAlignment = Alignment.CenterHorizontally
-                ) {
+                Column(modifier = Modifier.weight(1f), horizontalAlignment = Alignment.CenterHorizontally) {
                     Text(eqLabels[b], style = MaterialTheme.typography.labelSmall)
                     Text(if (db > 0) "+$db" else "$db", style = MaterialTheme.typography.bodyMedium)
                     Row {
                         SmallFloatingActionButton(
                             onClick = {
                                 val nextDb = (db - 1).coerceIn(-12, 12)
-                                val list = state.eq.toMutableList().apply { if (size == 5) this[b] = nextDb }
+                                val list = state.eq.toMutableList().apply { this[b] = nextDb }
                                 state = state.copy(eq = list)
-                                sendAction { DspClient.api.setEq(EqRequest(band = b, db = nextDb)) }
+                                sendAction { DspHttp.postJson("/api/eq", """{"band":$b,"db":$nextDb}""") }
                             }
                         ) { Text("-") }
                         SmallFloatingActionButton(
                             onClick = {
                                 val nextDb = (db + 1).coerceIn(-12, 12)
-                                val list = state.eq.toMutableList().apply { if (size == 5) this[b] = nextDb }
+                                val list = state.eq.toMutableList().apply { this[b] = nextDb }
                                 state = state.copy(eq = list)
-                                sendAction { DspClient.api.setEq(EqRequest(band = b, db = nextDb)) }
+                                sendAction { DspHttp.postJson("/api/eq", """{"band":$b,"db":$nextDb}""") }
                             }
                         ) { Text("+") }
                     }
@@ -292,7 +256,7 @@ fun ArumAudioScreen() {
                     onClick = {
                         state = state.copy(preset = idx)
                         sendAction {
-                            DspClient.api.setPreset(PresetRequest(preset = idx))
+                            DspHttp.postJson("/api/preset", """{"preset":$idx}""")
                             fetchState()
                         }
                     },
