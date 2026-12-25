@@ -2,6 +2,8 @@ package com.arum.dsp
 
 import org.json.JSONArray
 import org.json.JSONObject
+import java.io.BufferedReader
+import java.io.InputStreamReader
 import java.io.OutputStreamWriter
 import java.net.HttpURLConnection
 import java.net.URL
@@ -33,6 +35,8 @@ data class DspState(
     val eq: List<Int> = List(5) { 0 },
     val txTrim: String = "0.05",
     val schemaVersion: Int = 1,
+    val chSelected: Int = 0,
+    val screen: String = "",
     val xoverFreq: List<Int> = emptyList(),
     val xoverType: List<String> = emptyList(),
     val fxValues: Map<String, Float> = emptyMap(),
@@ -118,6 +122,8 @@ fun parseDspState(raw: String): DspState {
         eq = obj.optJSONArray("eq").toIntList(5, 0),
         txTrim = txTrimRaw,
         schemaVersion = obj.optInt("schemaVersion", 1),
+        chSelected = obj.optInt("chSelected", 0),
+        screen = obj.optString("screen", ""),
         xoverFreq = obj.optJSONArray("xoverFreq").toIntList(0, 0),
         xoverType = obj.optJSONArray("xoverType").toStringList(),
         fxValues = fxValuesMap,
@@ -131,6 +137,12 @@ class DspApi(
     private val connectTimeoutMs: Int = 1500,
     private val readTimeoutMs: Int = 2500
 ) {
+    private fun readBody(conn: HttpURLConnection): String {
+        val stream = if (conn.responseCode in 200..299) conn.inputStream else conn.errorStream
+        if (stream == null) return ""
+        return BufferedReader(InputStreamReader(stream, Charsets.UTF_8)).use { it.readText() }
+    }
+
     fun getState(): Result<DspState> = runCatching {
         val conn = (URL("$baseUrl/api/state").openConnection() as HttpURLConnection).apply {
             requestMethod = "GET"
@@ -138,7 +150,9 @@ class DspApi(
             readTimeout = readTimeoutMs
         }
         try {
-            val body = conn.inputStream.bufferedReader().use { it.readText() }
+            val code = conn.responseCode
+            val body = readBody(conn)
+            if (code !in 200..299) error("HTTP $code: $body")
             parseDspState(body)
         } finally {
             conn.disconnect()
@@ -158,12 +172,21 @@ class DspApi(
                 writer.write(payload.toString())
                 writer.flush()
             }
-            val body = conn.inputStream.bufferedReader().use { it.readText() }
-            if (body.trim().startsWith("{")) parseDspState(body) else getState().getOrThrow()
+            val code = conn.responseCode
+            val body = readBody(conn)
+            if (code !in 200..299) error("HTTP $code: $body")
+            val trimmed = body.trim()
+            if (trimmed.startsWith("{")) parseDspState(trimmed) else getState().getOrThrow()
         } finally {
             conn.disconnect()
         }
     }
+
+    fun setVol(vol: Int): Result<DspState> =
+        postJson("/api/gain", JSONObject().put("vol", vol.coerceIn(0, 100)))
+
+    fun setPreset(preset: Int): Result<DspState> =
+        postJson("/api/preset", JSONObject().put("preset", preset))
 
     fun setInput(source: Int, gainDb: Float): Result<DspState> =
         postJson(
@@ -173,6 +196,39 @@ class DspApi(
                 .put("inputGain", gainDb)
         )
 
+    fun setMute(channel: Int, muted: Boolean): Result<DspState> =
+        postJson(
+            "/api/mute",
+            JSONObject()
+                .put("ch", channel)
+                .put("mute", muted)
+        )
+
+    fun setChannelGain(channel: Int, gainDb: Int): Result<DspState> =
+        postJson(
+            "/api/gain",
+            JSONObject()
+                .put("ch", channel)
+                .put("gain", gainDb)
+        )
+
+    fun setEqBand(band: Int, gainDb: Int): Result<DspState> =
+        postJson(
+            "/api/eq",
+            JSONObject()
+                .put("band", band)
+                .put("gain", gainDb)
+        )
+
+    fun setCrossover(channel: Int, freqHz: Int, type: String): Result<DspState> =
+        postJson(
+            "/api/xover",
+            JSONObject()
+                .put("ch", channel)
+                .put("freq", freqHz)
+                .put("type", type)
+        )
+
     fun setFx(id: String, value: Float): Result<DspState> =
         postJson(
             "/api/fx",
@@ -180,9 +236,6 @@ class DspApi(
                 .put("id", id)
                 .put("value", value)
         )
-
-    fun setVol(vol: Int): Result<DspState> =
-        postJson("/api/gain", JSONObject().put("vol", vol))
 
     fun setTxTrim(trim: String): Result<DspState> {
         val encoded = URLEncoder.encode(trim, "UTF-8")
