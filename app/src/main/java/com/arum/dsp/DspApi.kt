@@ -1,10 +1,27 @@
 package com.arum.dsp
 
+import org.json.JSONArray
 import org.json.JSONObject
 import java.io.OutputStreamWriter
 import java.net.HttpURLConnection
 import java.net.URL
 import java.net.URLEncoder
+
+data class FxMeta(
+    val id: String,
+    val name: String,
+    val min: Float = 0f,
+    val max: Float = 100f,
+    val step: Float = 1f,
+    val unit: String = ""
+)
+
+data class DspCaps(
+    val channels: Int = 4,
+    val peqBands: Int = 5,
+    val inputGainMin: Float = -24f,
+    val inputGainMax: Float = 12f
+)
 
 data class DspState(
     val vol: Int = 75,
@@ -14,103 +31,161 @@ data class DspState(
     val mute: List<Boolean> = List(4) { false },
     val gain: List<Int> = List(4) { 0 },
     val eq: List<Int> = List(5) { 0 },
-    val txTrim: String = "0.05"
+    val txTrim: String = "0.05",
+    val schemaVersion: Int = 1,
+    val xoverFreq: List<Int> = emptyList(),
+    val xoverType: List<String> = emptyList(),
+    val fxValues: Map<String, Float> = emptyMap(),
+    val caps: DspCaps = DspCaps(),
+    val fxMeta: List<FxMeta> = emptyList()
 )
 
-object DspApi {
-    fun sendCommand(
-        baseUrl: String,
-        path: String,
-        params: Map<String, String> = emptyMap(),
-        callback: (Boolean, String) -> Unit
-    ) {
-        Thread {
-            try {
-                val cleanBase = baseUrl.trim().trimEnd('/')
-                val cleanPath = if (path.startsWith("/")) path else "/$path"
-                val query = if (params.isEmpty()) {
-                    ""
-                } else {
-                    params.entries.joinToString("&", prefix = "?") { (k, v) ->
-                        val ek = URLEncoder.encode(k, "UTF-8")
-                        val ev = URLEncoder.encode(v, "UTF-8")
-                        "$ek=$ev"
-                    }
-                }
-                val conn = (URL("$cleanBase$cleanPath$query").openConnection() as HttpURLConnection).apply {
-                    requestMethod = "GET"
-                    connectTimeout = 2500
-                    readTimeout = 2500
-                }
-                val code = conn.responseCode
-                val stream = if (code in 200..299) conn.inputStream else conn.errorStream
-                val body = stream?.bufferedReader()?.use { it.readText() }.orEmpty()
-                conn.disconnect()
-                callback(code in 200..299, body.ifBlank { "HTTP $code" })
-            } catch (e: Exception) {
-                callback(false, e.message ?: "Connection error")
-            }
-        }.start()
+private fun JSONArray?.toBoolList(minSize: Int, defaultVal: Boolean): List<Boolean> {
+    val out = ArrayList<Boolean>(maxOf(minSize, this?.length() ?: 0))
+    if (this != null) {
+        for (i in 0 until length()) out.add(optBoolean(i, defaultVal))
+    }
+    while (out.size < minSize) out.add(defaultVal)
+    return out
+}
+
+private fun JSONArray?.toIntList(minSize: Int, defaultVal: Int): List<Int> {
+    val out = ArrayList<Int>(maxOf(minSize, this?.length() ?: 0))
+    if (this != null) {
+        for (i in 0 until length()) out.add(optInt(i, defaultVal))
+    }
+    while (out.size < minSize) out.add(defaultVal)
+    return out
+}
+
+private fun JSONArray?.toStringList(): List<String> {
+    if (this == null) return emptyList()
+    val out = ArrayList<String>(length())
+    for (i in 0 until length()) out.add(optString(i, ""))
+    return out
+}
+
+fun parseDspState(raw: String): DspState {
+    val obj = JSONObject(raw)
+    val txTrimRaw = if (obj.has("txTrim") && !obj.isNull("txTrim")) {
+        obj.opt("txTrim").toString()
+    } else {
+        "0.05"
     }
 
-    fun postJson(
-        baseUrl: String,
-        path: String,
-        jsonBody: String,
-        callback: (Boolean, String) -> Unit
-    ) {
-        Thread {
-            try {
-                val cleanBase = baseUrl.trim().trimEnd('/')
-                val cleanPath = if (path.startsWith("/")) path else "/$path"
-                val conn = (URL("$cleanBase$cleanPath").openConnection() as HttpURLConnection).apply {
-                    requestMethod = "POST"
-                    doOutput = true
-                    connectTimeout = 2500
-                    readTimeout = 2500
-                    setRequestProperty("Content-Type", "application/json; charset=utf-8")
-                }
-                OutputStreamWriter(conn.outputStream, Charsets.UTF_8).use { it.write(jsonBody) }
-                val code = conn.responseCode
-                val stream = if (code in 200..299) conn.inputStream else conn.errorStream
-                val body = stream?.bufferedReader()?.use { it.readText() }.orEmpty()
-                conn.disconnect()
-                callback(code in 200..299, body.ifBlank { "HTTP $code" })
-            } catch (e: Exception) {
-                callback(false, e.message ?: "Connection error")
+    val capsObj = obj.optJSONObject("caps")
+    val caps = DspCaps(
+        channels = capsObj?.optInt("channels", 4) ?: 4,
+        peqBands = capsObj?.optInt("peqBands", 5) ?: 5,
+        inputGainMin = (capsObj?.optDouble("inputGainMin", -24.0) ?: -24.0).toFloat(),
+        inputGainMax = (capsObj?.optDouble("inputGainMax", 12.0) ?: 12.0).toFloat()
+    )
+
+    val fxMetaList = mutableListOf<FxMeta>()
+    obj.optJSONArray("fxMeta")?.let { arr ->
+        for (i in 0 until arr.length()) {
+            val item = arr.optJSONObject(i) ?: continue
+            val id = item.optString("id", "")
+            if (id.isNotEmpty()) {
+                fxMetaList += FxMeta(
+                    id = id,
+                    name = item.optString("name", id),
+                    min = (item.optDouble("min", 0.0)).toFloat(),
+                    max = (item.optDouble("max", 100.0)).toFloat(),
+                    step = (item.optDouble("step", 1.0)).toFloat(),
+                    unit = item.optString("unit", "")
+                )
             }
-        }.start()
-    }
-
-    fun parseStateJson(raw: String): DspState? {
-        return try {
-            val j = JSONObject(raw)
-            val muteArr = j.optJSONArray("mute")
-            val gainArr = j.optJSONArray("gain")
-            val eqArr = j.optJSONArray("eq")
-            val src = when {
-                j.has("input") -> j.optInt("input", 0)
-                j.has("source") -> j.optInt("source", 0)
-                else -> 0
-            }.coerceIn(0, 3)
-            val inGain = when {
-                j.has("inputGain") -> j.optDouble("inputGain", 0.0).toFloat()
-                j.has("inGain") -> j.optDouble("inGain", 0.0).toFloat()
-                else -> 0f
-            }.coerceIn(-24f, 12f)
-
-            DspState(
-                vol = j.optInt("vol", 75).coerceIn(0, 100),
-                preset = j.optInt("preset", 0).coerceIn(0, 3),
-                inputSource = src,
-                inputGain = inGain,
-                mute = List(4) { i -> muteArr?.optBoolean(i, false) ?: false },
-                gain = List(4) { i -> gainArr?.optInt(i, 0) ?: 0 },
-                eq = List(5) { i -> eqArr?.optInt(i, 0) ?: 0 },
-                txTrim = if (j.has("txTrim")) j.optDouble("txTrim", 0.05).toString() else "0.05"
-            )
-        } catch (_: Exception) {
-            null
         }
+    }
+
+    val fxValuesMap = mutableMapOf<String, Float>()
+    obj.optJSONObject("fxValues")?.let { fxObj ->
+        val keys = fxObj.keys()
+        while (keys.hasNext()) {
+            val k = keys.next()
+            fxValuesMap[k] = fxObj.optDouble(k, 0.0).toFloat()
+        }
+    }
+
+    return DspState(
+        vol = obj.optInt("vol", 75),
+        preset = obj.optInt("preset", 0),
+        inputSource = obj.optInt("inputSource", 0),
+        inputGain = obj.optDouble("inputGain", 0.0).toFloat(),
+        mute = obj.optJSONArray("mute").toBoolList(4, false),
+        gain = obj.optJSONArray("gain").toIntList(4, 0),
+        eq = obj.optJSONArray("eq").toIntList(5, 0),
+        txTrim = txTrimRaw,
+        schemaVersion = obj.optInt("schemaVersion", 1),
+        xoverFreq = obj.optJSONArray("xoverFreq").toIntList(0, 0),
+        xoverType = obj.optJSONArray("xoverType").toStringList(),
+        fxValues = fxValuesMap,
+        caps = caps,
+        fxMeta = fxMetaList
+    )
+}
+
+class DspApi(
+    private val baseUrl: String = "http://192.168.4.1",
+    private val connectTimeoutMs: Int = 1500,
+    private val readTimeoutMs: Int = 2500
+) {
+    fun getState(): Result<DspState> = runCatching {
+        val conn = (URL("$baseUrl/api/state").openConnection() as HttpURLConnection).apply {
+            requestMethod = "GET"
+            connectTimeout = connectTimeoutMs
+            readTimeout = readTimeoutMs
+        }
+        try {
+            val body = conn.inputStream.bufferedReader().use { it.readText() }
+            parseDspState(body)
+        } finally {
+            conn.disconnect()
+        }
+    }
+
+    fun postJson(path: String, payload: JSONObject): Result<DspState> = runCatching {
+        val conn = (URL("$baseUrl$path").openConnection() as HttpURLConnection).apply {
+            requestMethod = "POST"
+            doOutput = true
+            connectTimeout = connectTimeoutMs
+            readTimeout = readTimeoutMs
+            setRequestProperty("Content-Type", "application/json; charset=utf-8")
+        }
+        try {
+            OutputStreamWriter(conn.outputStream, Charsets.UTF_8).use { writer ->
+                writer.write(payload.toString())
+                writer.flush()
+            }
+            val body = conn.inputStream.bufferedReader().use { it.readText() }
+            if (body.trim().startsWith("{")) parseDspState(body) else getState().getOrThrow()
+        } finally {
+            conn.disconnect()
+        }
+    }
+
+    fun setInput(source: Int, gainDb: Float): Result<DspState> =
+        postJson(
+            "/api/input",
+            JSONObject()
+                .put("inputSource", source)
+                .put("inputGain", gainDb)
+        )
+
+    fun setFx(id: String, value: Float): Result<DspState> =
+        postJson(
+            "/api/fx",
+            JSONObject()
+                .put("id", id)
+                .put("value", value)
+        )
+
+    fun setVol(vol: Int): Result<DspState> =
+        postJson("/api/gain", JSONObject().put("vol", vol))
+
+    fun setTxTrim(trim: String): Result<DspState> {
+        val encoded = URLEncoder.encode(trim, "UTF-8")
+        return postJson("/api/trim?val=$encoded", JSONObject().put("txTrim", trim))
     }
 }
