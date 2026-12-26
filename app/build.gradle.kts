@@ -5,11 +5,11 @@ plugins {
 }
 
 android {
-    namespace = "com.arum.dsp"
+    namespace = "com.arum.audio"
     compileSdk = 35
 
     defaultConfig {
-        applicationId = "com.arum.dsp"
+        applicationId = "com.arum.audio"
         minSdk = 24
         targetSdk = 35
         versionCode = 1
