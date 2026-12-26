@@ -424,3 +424,4 @@ size = Size(segW, size.height - 4.dp.toPx())
 Text("${(value * 100).toInt()}%", color = Color(0xFFCBD5E1), fontSize = 11.sp, modifier = Modifier.width(38.dp))
 }
 }
+
